@@ -39,7 +39,10 @@ Hooks.once("init", () => {
     find: async (text, category) => (await byCategory(category)).filter(f => f.name.toLowerCase().includes(String(text).toLowerCase())),
     /** URL of one file by exact name, or "category/name", or null. */
     urlFor: async (name, category) => {
-      const [cat, file] = String(name).includes("/") ? String(name).split("/") : [category, name];
+      // "npcs/x.png", or a longer path such as "art/npcs/x.png": the last part is the file, the one before it the category.
+      const parts = String(name).split("/").filter(Boolean);
+      const file = parts.pop();
+      const cat = parts.pop() ?? category;
       return (await byCategory(cat)).find(f => f.name === file)?.url ?? null;
     }
   };

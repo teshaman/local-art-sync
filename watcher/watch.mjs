@@ -54,21 +54,48 @@ log(`watching ${folder} (categories: ${CATEGORIES.join(", ")})`);
 log(localData ? `mode: local Foundry -> ${path.join(localData, dest)}/<category>` : `mode: The Forge assets library -> ${dest}/<category>`);
 
 let running = false, again = false;
+/** Files whose upload failed: key -> { size, mtimeMs, tries, next }. A failing file is retried less and less often. */
+const failures = new Map();
+const RETRY_MAX_MS = 10 * 60 * 1000;
+/** Nested folders already reported as skipped. */
+const skippedDirs = new Set();
+/** False when a folder could not be read during the current pass: then nothing is pruned from the manifest. */
+let scanOk = true;
+
 async function sync() {
   if (running) { again = true; return; }
   running = true;
   try {
+    scanOk = true;
+    const seen = new Set();
     for (const f of walk()) {
+      seen.add(f.key);
       const prev = manifest[f.key];
       if (prev && prev.size === f.stat.size && prev.mtimeMs === f.stat.mtimeMs) continue;
       if (Date.now() - f.stat.mtimeMs < 1500) { again = true; continue; }   // still being written
+      const failed = failures.get(f.key);
+      if (failed && failed.size === f.stat.size && failed.mtimeMs === f.stat.mtimeMs && Date.now() < failed.next) continue;
       try {
         const url = localData ? copyLocal(f) : await uploadForge(f);
         manifest[f.key] = { url, category: f.category, size: f.stat.size, mtimeMs: f.stat.mtimeMs, uploadedAt: new Date().toISOString() };
         writeManifest();
+        failures.delete(f.key);
         log(`uploaded ${f.key}\n           ${url}`);
       } catch (err) {
-        log(`FAILED ${f.key}: ${err.message}`);
+        const tries = (failed?.size === f.stat.size && failed?.mtimeMs === f.stat.mtimeMs ? failed.tries : 0) + 1;
+        const wait = Math.min(intervalMs * 2 ** tries, RETRY_MAX_MS);
+        failures.set(f.key, { size: f.stat.size, mtimeMs: f.stat.mtimeMs, tries, next: Date.now() + wait });
+        log(`FAILED ${f.key}: ${err.message} (try ${tries}, next in ${Math.round(wait / 1000)} s)`);
+      }
+    }
+    // Forget files that are gone from the folder, so a name lookup never returns art that was deleted or
+    // renamed. Only the manifest changes: nothing is removed from the assets library.
+    if (scanOk) {
+      const gone = Object.keys(manifest).filter(key => !seen.has(key));
+      if (gone.length) {
+        for (const key of gone) { delete manifest[key]; failures.delete(key); }
+        writeManifest();
+        log(`removed from the manifest (file no longer in the folder): ${gone.join(", ")}`);
       }
     }
   } finally {
@@ -91,6 +118,10 @@ function* walk() {
       const category = entry.name.toLowerCase();
       for (const sub of listDir(entry.full)) {
         if (sub.stat.isFile() && isMedia(sub.name)) yield { ...sub, category, key: `${entry.name}/${sub.name}` };
+        else if (sub.stat.isDirectory() && !skippedDirs.has(sub.full)) {
+          skippedDirs.add(sub.full);
+          log(`SKIPPED folder ${entry.name}/${sub.name}: only one level of category folders is synced. Move its files up into ${entry.name}/.`);
+        }
       }
     } else if (entry.stat.isFile() && isMedia(entry.name)) {
       yield { ...entry, category: "inbox", key: entry.name };
@@ -100,7 +131,7 @@ function* walk() {
 function listDir(dir) {
   const out = [];
   let names = [];
-  try { names = fs.readdirSync(dir); } catch { return out; }
+  try { names = fs.readdirSync(dir); } catch { scanOk = false; return out; }
   for (const name of names) {
     if (name === MANIFEST || name.startsWith(".")) continue;
     const full = path.join(dir, name);

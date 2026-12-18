@@ -36,18 +36,21 @@ function toFile(url, category) {
   return { name, url, ext, kind, category, path: `${category}/${name}` };
 }
 
-/** Category folders that exist under the root right now (standard ones first, then any extra). */
-export async function listCategories() {
-  const root = await browse(rootPath());
+function categoriesOf(root) {
   const found = (root.dirs ?? []).map(d => decodeURIComponent(String(d).replace(/\/+$/, "").split("/").pop()).toLowerCase());
   return [...CATEGORIES.filter(c => found.includes(c)), ...found.filter(c => !CATEGORIES.includes(c)).sort()];
+}
+
+/** Category folders that exist under the root right now (standard ones first, then any extra). */
+export async function listCategories() {
+  return categoriesOf(await browse(rootPath()));
 }
 
 /** Browse the root and every category folder: [{name, url, ext, kind, category, path}]. Root files count as "inbox". */
 export async function browseInbox() {
   const rootDir = rootPath();
   const root = await browse(rootDir);
-  const categories = await listCategories();
+  const categories = categoriesOf(root);
   const files = (root.files ?? []).map(url => toFile(url, "inbox"));
   const listings = await Promise.all(categories.map(c => browse(`${rootDir}/${c}`)));
   listings.forEach((res, i) => { for (const url of res.files ?? []) files.push(toFile(url, categories[i])); });
